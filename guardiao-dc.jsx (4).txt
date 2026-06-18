@@ -1,0 +1,602 @@
+import React, { useState, useEffect, useRef, useCallback } from "react";
+import {
+  AlertTriangle,
+  CloudRain,
+  Wind,
+  Zap,
+  Droplets,
+  Radio,
+  Siren,
+  Wifi,
+  Phone,
+  ShieldCheck,
+  Activity,
+  Waves,
+} from "lucide-react";
+import {
+  ResponsiveContainer,
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  Tooltip,
+  CartesianGrid,
+} from "recharts";
+
+// ---------------------------------------------------------------------------
+// Domain helpers
+// ---------------------------------------------------------------------------
+
+const ZONE_NAMES = [
+  "Centro",
+  "Vila Nova",
+  "Bela Vista",
+  "Ribeirao do Sul",
+  "Jardim das Flores",
+  "Porto Alto",
+];
+
+function clamp(v, min, max) {
+  return Math.max(min, Math.min(max, v));
+}
+
+function jitter(value, amount, min, max) {
+  return clamp(value + (Math.random() - 0.5) * amount, min, max);
+}
+
+function getAlertInfo(score) {
+  if (score >= 80)
+    return {
+      key: "vermelho",
+      label: "VERMELHO",
+      sub: "EVACUACAO / PERIGO",
+      color: "#E8333D",
+      glow: "rgba(232,51,61,0.45)",
+      soft: "rgba(232,51,61,0.12)",
+    };
+  if (score >= 60)
+    return {
+      key: "laranja",
+      label: "LARANJA",
+      sub: "ALERTA MAXIMO",
+      color: "#F2762E",
+      glow: "rgba(242,118,46,0.4)",
+      soft: "rgba(242,118,46,0.12)",
+    };
+  if (score >= 40)
+    return {
+      key: "amarelo",
+      label: "AMARELO",
+      sub: "ATENCAO",
+      color: "#F2C53D",
+      glow: "rgba(242,197,61,0.35)",
+      soft: "rgba(242,197,61,0.12)",
+    };
+  return {
+    key: "verde",
+    label: "VERDE",
+    sub: "NORMALIDADE",
+    color: "#3DDC97",
+    glow: "rgba(61,220,151,0.3)",
+    soft: "rgba(61,220,151,0.12)",
+  };
+}
+
+function computeThreats(sensors) {
+  const t = [];
+  if (sensors.river > 380 || sensors.rain > 40)
+    t.push({ label: "Risco de enchente", Icon: Waves });
+  if (sensors.wind > 50 || sensors.rain > 45)
+    t.push({ label: "Tempestade severa", Icon: CloudRain });
+  if (sensors.lightning > 8)
+    t.push({ label: "Alta chance de descargas eletricas", Icon: Zap });
+  if (t.length === 0)
+    t.push({ label: "Nenhuma ameaca critica no momento", Icon: ShieldCheck });
+  return t;
+}
+
+function timeLabel(d) {
+  return d.toLocaleTimeString("pt-BR", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+function makeLog(text, tone = "info") {
+  return { id: `${Date.now()}-${Math.random()}`, text, tone, ts: timeLabel(new Date()) };
+}
+
+// ---------------------------------------------------------------------------
+// Small presentational pieces
+// ---------------------------------------------------------------------------
+
+function RiskGauge({ score, alertInfo }) {
+  const r = 84;
+  const c = 2 * Math.PI * r;
+  const pct = clamp(score, 0, 100) / 100;
+  const dash = c * pct;
+
+  return (
+    <div className="gdc-gauge-wrap">
+      <div
+        className="gdc-gauge-sweep"
+        style={{ "--sweep-color": alertInfo.color }}
+      />
+      <svg viewBox="0 0 200 200" className="gdc-gauge-svg">
+        <circle cx="100" cy="100" r={r} className="gdc-gauge-track" />
+        <circle
+          cx="100"
+          cy="100"
+          r={r}
+          stroke={alertInfo.color}
+          strokeWidth="10"
+          fill="none"
+          strokeLinecap="round"
+          strokeDasharray={`${dash} ${c - dash}`}
+          transform="rotate(-90 100 100)"
+          className="gdc-gauge-arc"
+          style={{ filter: `drop-shadow(0 0 8px ${alertInfo.glow})` }}
+        />
+      </svg>
+      <div className="gdc-gauge-center">
+        <span className="gdc-gauge-score">{Math.round(score)}</span>
+        <span className="gdc-gauge-of">/100</span>
+        <span className="gdc-gauge-level" style={{ color: alertInfo.color }}>
+          NIVEL {alertInfo.label}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function SensorCard({ Icon, label, value, unit, color }) {
+  return (
+    <div className="gdc-sensor-card">
+      <Icon size={18} color={color} strokeWidth={2} />
+      <div className="gdc-sensor-text">
+        <span className="gdc-sensor-label">{label}</span>
+        <span className="gdc-sensor-value">
+          {value}
+          <span className="gdc-sensor-unit">{unit}</span>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function ThreatCard({ Icon, label, color }) {
+  return (
+    <div className="gdc-threat-card" style={{ borderColor: color + "55" }}>
+      <Icon size={20} color={color} strokeWidth={2} />
+      <span>{label}</span>
+    </div>
+  );
+}
+
+function ZoneRow({ name, score }) {
+  const info = getAlertInfo(score);
+  return (
+    <div className="gdc-zone-row">
+      <span className="gdc-zone-name">{name}</span>
+      <div className="gdc-zone-bar-track">
+        <div
+          className="gdc-zone-bar-fill"
+          style={{ width: `${score}%`, background: info.color }}
+        />
+      </div>
+      <span className="gdc-zone-score" style={{ color: info.color }}>
+        {Math.round(score)}
+      </span>
+    </div>
+  );
+}
+
+const PROTOCOLS = {
+  vermelho: [
+    "Acionar sirenes de alerta nas zonas de risco",
+    "Mobilizar equipes de resgate e ambulancias",
+    "Abrir abrigos temporarios designados",
+    "Emitir comunicado de evacuacao a populacao",
+    "Estabelecer contato direto com Corpo de Bombeiros e Defesa Civil",
+  ],
+  laranja: [
+    "Manter equipes de prontidao",
+    "Monitorar pontos criticos de alagamento",
+    "Preparar abrigos para acionamento rapido",
+    "Emitir alerta preventivo a populacao",
+  ],
+  amarelo: [
+    "Intensificar monitoramento dos sensores",
+    "Informar moradores de areas historicamente vulneraveis",
+    "Verificar drenagem e pontos de escoamento",
+  ],
+  verde: [
+    "Monitoramento de rotina",
+    "Manutencao preventiva dos sensores",
+  ],
+};
+
+// ---------------------------------------------------------------------------
+// Main component
+// ---------------------------------------------------------------------------
+
+export default function GuardiaoDC() {
+  const [now, setNow] = useState(new Date());
+  const [sensors, setSensors] = useState({
+    rain: 58,
+    wind: 64,
+    river: 412,
+    lightning: 22,
+  });
+  const [riskScore, setRiskScore] = useState(85);
+  const [history, setHistory] = useState(() => {
+    const arr = [];
+    const base = new Date(Date.now() - 11 * 12000);
+    for (let i = 0; i < 12; i++) {
+      arr.push({
+        time: timeLabel(new Date(base.getTime() + i * 12000)),
+        score: clamp(85 + (Math.random() * 14 - 7), 60, 97),
+      });
+    }
+    return arr;
+  });
+  const [zones, setZones] = useState(() =>
+    ZONE_NAMES.map((name) => ({
+      name,
+      score: clamp(85 + (Math.random() * 24 - 12), 35, 99),
+    }))
+  );
+  const [logs, setLogs] = useState(() => [
+    makeLog("Sistema GUARDIAO-DC inicializado", "info"),
+    makeLog("Conexao com rede de sensores estabelecida", "info"),
+    makeLog("GET /api/v1/risk-status -> 200 OK (score: 85)", "info"),
+    makeLog("ALERTA: nivel VERMELHO ativado para o municipio", "danger"),
+  ]);
+  const tickRef = useRef(0);
+
+  const alertInfo = getAlertInfo(riskScore);
+  const threats = computeThreats(sensors);
+
+  // clock
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  const pushLog = useCallback((entry) => {
+    setLogs((prev) => [entry, ...prev].slice(0, 14));
+  }, []);
+
+  // simulated real-time data feed (acts as the "API" layer)
+  useEffect(() => {
+    const id = setInterval(() => {
+      tickRef.current += 1;
+      const tick = tickRef.current;
+
+      setSensors((prev) => {
+        const next = {
+          rain: jitter(prev.rain, 9, 5, 95),
+          wind: jitter(prev.wind, 8, 5, 110),
+          river: jitter(prev.river, 6, 180, 480),
+          lightning: jitter(prev.lightning, 6, 0, 40),
+        };
+        return next;
+      });
+
+      setRiskScore((prev) => {
+        const target = clamp(
+          (sensors.rain * 0.6 +
+            sensors.wind * 0.4 +
+            (sensors.river - 200) * 0.18 +
+            sensors.lightning * 0.9) /
+            2.1,
+          5,
+          99
+        );
+        const next = clamp(prev + (target - prev) * 0.25 + (Math.random() * 4 - 2), 5, 99);
+        return next;
+      });
+
+      setZones((prev) =>
+        prev.map((z) => ({
+          ...z,
+          score: clamp(z.score + (Math.random() * 10 - 5), 15, 99),
+        }))
+      );
+
+      if (tick % 3 === 0) {
+        setHistory((prev) => {
+          const next = [...prev, { time: timeLabel(new Date()), score: riskScore }];
+          return next.slice(-14);
+        });
+        pushLog(makeLog(`GET /api/v1/risk-status -> 200 OK (score: ${Math.round(riskScore)})`, "info"));
+      }
+
+      if (tick % 5 === 0) {
+        const events = [
+          { text: "Sensor de nivel fluvial sincronizado", tone: "info" },
+          { text: "Pico de descargas eletricas registrado na zona norte", tone: "warn" },
+          { text: "POST /api/v1/alerts/dispatch -> 200 OK", tone: "info" },
+          { text: "Equipe de campo confirmou chuva intensa no Centro", tone: "warn" },
+        ];
+        const e = events[Math.floor(Math.random() * events.length)];
+        pushLog(makeLog(e.text, e.tone));
+      }
+    }, 3200);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sensors, riskScore, pushLog]);
+
+  const protocol = PROTOCOLS[alertInfo.key];
+
+  return (
+    <div className="gdc-root">
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+
+        .gdc-root {
+          --bg: #0A0E14;
+          --panel: #11161F;
+          --panel-2: #161D27;
+          --border: #232C38;
+          --text: #E7EDF3;
+          --muted: #8190A1;
+          --dim: #4B5563;
+          background: var(--bg);
+          color: var(--text);
+          font-family: 'Space Grotesk', sans-serif;
+          min-height: 100vh;
+          padding: 14px;
+          position: relative;
+          overflow-x: hidden;
+        }
+        .gdc-root::before {
+          content: '';
+          position: fixed;
+          inset: 0;
+          pointer-events: none;
+          background-image:
+            linear-gradient(rgba(255,255,255,0.015) 1px, transparent 1px),
+            linear-gradient(90deg, rgba(255,255,255,0.015) 1px, transparent 1px);
+          background-size: 28px 28px;
+          z-index: 0;
+        }
+        .gdc-shell { position: relative; z-index: 1; max-width: 1100px; margin: 0 auto; }
+        .mono { font-family: 'IBM Plex Mono', monospace; }
+
+        .gdc-topbar {
+          display: flex; align-items: center; justify-content: space-between;
+          padding: 10px 14px; background: var(--panel); border: 1px solid var(--border);
+          border-radius: 10px; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;
+        }
+        .gdc-brand { display: flex; align-items: center; gap: 10px; }
+        .gdc-brand-title { font-weight: 700; font-size: 15px; letter-spacing: 0.5px; }
+        .gdc-brand-sub { font-size: 11px; color: var(--muted); }
+        .gdc-status { display: flex; align-items: center; gap: 14px; font-size: 12px; color: var(--muted); }
+        .gdc-dot { width: 7px; height: 7px; border-radius: 50%; background: #3DDC97; box-shadow: 0 0 6px #3DDC97; animation: gdc-pulse 1.6s infinite; }
+        @keyframes gdc-pulse { 0%,100%{opacity:1;} 50%{opacity:0.35;} }
+
+        .gdc-alert-banner {
+          display: flex; align-items: center; gap: 12px; padding: 14px 16px;
+          border-radius: 10px; margin-bottom: 14px; border: 1px solid;
+          animation: gdc-banner-pulse 2.4s infinite;
+        }
+        @keyframes gdc-banner-pulse {
+          0%,100% { box-shadow: 0 0 0 0 var(--glow); }
+          50% { box-shadow: 0 0 22px 2px var(--glow); }
+        }
+        .gdc-alert-title { font-weight: 700; font-size: 16px; letter-spacing: 0.5px; }
+        .gdc-alert-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+        .gdc-grid { display: grid; grid-template-columns: 1fr; gap: 12px; }
+        @media (min-width: 760px) { .gdc-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; } }
+
+        .gdc-panel {
+          background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+          padding: 14px;
+        }
+        .gdc-panel-title {
+          font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.8px;
+          margin-bottom: 10px; display: flex; align-items: center; gap: 6px;
+        }
+
+        .gdc-gauge-wrap { position: relative; width: 190px; height: 190px; margin: 4px auto; }
+        .gdc-gauge-svg { width: 100%; height: 100%; }
+        .gdc-gauge-track { fill: none; stroke: #1C232E; stroke-width: 10; }
+        .gdc-gauge-arc { transition: stroke-dasharray 0.6s ease; }
+        .gdc-gauge-sweep {
+          position: absolute; inset: 8px; border-radius: 50%;
+          background: conic-gradient(from 0deg, transparent 0deg, var(--sweep-color) 18deg, transparent 40deg);
+          opacity: 0.5; animation: gdc-spin 3.2s linear infinite;
+        }
+        @keyframes gdc-spin { to { transform: rotate(360deg); } }
+        .gdc-gauge-center {
+          position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+        }
+        .gdc-gauge-score { font-family: 'IBM Plex Mono', monospace; font-size: 40px; font-weight: 600; line-height: 1; }
+        .gdc-gauge-of { font-size: 11px; color: var(--dim); margin-top: -2px; }
+        .gdc-gauge-level { font-size: 12px; font-weight: 700; letter-spacing: 1px; margin-top: 6px; }
+
+        .gdc-sensor-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        .gdc-sensor-card { display: flex; align-items: center; gap: 10px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+        .gdc-sensor-text { display: flex; flex-direction: column; }
+        .gdc-sensor-label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+        .gdc-sensor-value { font-family: 'IBM Plex Mono', monospace; font-size: 16px; font-weight: 600; }
+        .gdc-sensor-unit { font-size: 10px; color: var(--muted); margin-left: 2px; }
+
+        .gdc-threats { display: flex; flex-direction: column; gap: 8px; }
+        .gdc-threat-card { display: flex; align-items: center; gap: 10px; padding: 10px; border: 1px solid; border-radius: 8px; background: var(--panel-2); font-size: 13px; }
+
+        .gdc-zone-row { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--border); }
+        .gdc-zone-row:last-child { border-bottom: none; }
+        .gdc-zone-name { width: 120px; font-size: 12px; color: var(--muted); flex-shrink: 0; }
+        .gdc-zone-bar-track { flex: 1; height: 6px; background: #1C232E; border-radius: 4px; overflow: hidden; }
+        .gdc-zone-bar-fill { height: 100%; border-radius: 4px; transition: width 0.6s ease; }
+        .gdc-zone-score { font-family: 'IBM Plex Mono', monospace; font-size: 12px; width: 28px; text-align: right; }
+
+        .gdc-log-feed { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
+        .gdc-log-line { font-family: 'IBM Plex Mono', monospace; font-size: 11px; display: flex; gap: 8px; color: var(--muted); }
+        .gdc-log-ts { color: var(--dim); flex-shrink: 0; }
+        .gdc-log-danger { color: #FF6B73; }
+        .gdc-log-warn { color: #F2C53D; }
+
+        .gdc-protocol { display: flex; flex-direction: column; gap: 8px; }
+        .gdc-protocol-item { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: var(--text); }
+        .gdc-protocol-num { font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: var(--dim); width: 18px; flex-shrink: 0; padding-top: 1px; }
+
+        .gdc-contacts { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 4px; }
+        .gdc-contact { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+        .gdc-contact b { color: var(--text); font-family: 'IBM Plex Mono', monospace; }
+
+        .gdc-scroll::-webkit-scrollbar { width: 4px; }
+        .gdc-scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+      `}</style>
+
+      <div className="gdc-shell">
+        <div className="gdc-topbar">
+          <div className="gdc-brand">
+            <ShieldCheck size={20} color="#3DDC97" />
+            <div>
+              <div className="gdc-brand-title">GUARDIAO-DC</div>
+              <div className="gdc-brand-sub">Centro de Operacoes de Defesa Civil</div>
+            </div>
+          </div>
+          <div className="gdc-status">
+            <span className="mono">{timeLabel(now)}</span>
+            <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <span className="gdc-dot" />
+              API ONLINE
+            </span>
+          </div>
+        </div>
+
+        <div
+          className="gdc-alert-banner"
+          style={{
+            background: alertInfo.soft,
+            borderColor: alertInfo.color + "66",
+            "--glow": alertInfo.glow,
+          }}
+        >
+          <Siren size={26} color={alertInfo.color} />
+          <div>
+            <div className="gdc-alert-title" style={{ color: alertInfo.color }}>
+              NIVEL {alertInfo.label} — {alertInfo.sub}
+            </div>
+            <div className="gdc-alert-sub">
+              Risco calculado: {Math.round(riskScore)}/100 · Atualizado em tempo real pela rede de sensores municipais
+            </div>
+          </div>
+        </div>
+
+        <div className="gdc-grid-3" style={{ marginBottom: 12 }}>
+          <div className="gdc-panel">
+            <div className="gdc-panel-title">
+              <Activity size={13} /> Risco Atual
+            </div>
+            <RiskGauge score={riskScore} alertInfo={alertInfo} />
+          </div>
+
+          <div className="gdc-panel">
+            <div className="gdc-panel-title">
+              <Radio size={13} /> Sensores em Tempo Real
+            </div>
+            <div className="gdc-sensor-grid">
+              <SensorCard Icon={CloudRain} label="Chuva" value={sensors.rain.toFixed(0)} unit="mm/h" color="#28C9D6" />
+              <SensorCard Icon={Wind} label="Vento" value={sensors.wind.toFixed(0)} unit="km/h" color="#28C9D6" />
+              <SensorCard Icon={Droplets} label="Nivel do rio" value={sensors.river.toFixed(0)} unit="cm" color="#28C9D6" />
+              <SensorCard Icon={Zap} label="Descargas" value={sensors.lightning.toFixed(0)} unit="/min" color="#28C9D6" />
+            </div>
+          </div>
+
+          <div className="gdc-panel">
+            <div className="gdc-panel-title">
+              <AlertTriangle size={13} /> Ameacas Detectadas
+            </div>
+            <div className="gdc-threats">
+              {threats.map((t, i) => (
+                <ThreatCard key={i} Icon={t.Icon} label={t.label} color={alertInfo.color} />
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="gdc-grid-3" style={{ marginBottom: 12 }}>
+          <div className="gdc-panel" style={{ gridColumn: "span 2" }}>
+            <div className="gdc-panel-title">
+              <Activity size={13} /> Historico de Risco
+            </div>
+            <div style={{ width: "100%", height: 160 }}>
+              <ResponsiveContainer>
+                <AreaChart data={history}>
+                  <defs>
+                    <linearGradient id="gdcGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor={alertInfo.color} stopOpacity={0.5} />
+                      <stop offset="100%" stopColor={alertInfo.color} stopOpacity={0} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid stroke="#1C232E" vertical={false} />
+                  <XAxis dataKey="time" tick={{ fill: "#4B5563", fontSize: 10 }} axisLine={{ stroke: "#232C38" }} tickLine={false} />
+                  <YAxis domain={[0, 100]} tick={{ fill: "#4B5563", fontSize: 10 }} axisLine={{ stroke: "#232C38" }} tickLine={false} width={28} />
+                  <Tooltip
+                    contentStyle={{ background: "#161D27", border: "1px solid #232C38", borderRadius: 8, fontSize: 12 }}
+                    labelStyle={{ color: "#8190A1" }}
+                  />
+                  <Area type="monotone" dataKey="score" stroke={alertInfo.color} fill="url(#gdcGrad)" strokeWidth={2} />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          <div className="gdc-panel">
+            <div className="gdc-panel-title">
+              <Radio size={13} /> Zonas Monitoradas
+            </div>
+            {zones.map((z) => (
+              <ZoneRow key={z.name} name={z.name} score={z.score} />
+            ))}
+          </div>
+        </div>
+
+        <div className="gdc-grid-3">
+          <div className="gdc-panel" style={{ gridColumn: "span 2" }}>
+            <div className="gdc-panel-title">
+              <ShieldCheck size={13} /> Protocolo de Resposta — Nivel {alertInfo.label}
+            </div>
+            <div className="gdc-protocol">
+              {protocol.map((p, i) => (
+                <div className="gdc-protocol-item" key={i}>
+                  <span className="gdc-protocol-num">{String(i + 1).padStart(2, "0")}</span>
+                  <span>{p}</span>
+                </div>
+              ))}
+            </div>
+            <div className="gdc-contacts">
+              <span className="gdc-contact"><Phone size={12} /> Bombeiros <b>193</b></span>
+              <span className="gdc-contact"><Phone size={12} /> Defesa Civil <b>199</b></span>
+              <span className="gdc-contact"><Phone size={12} /> SAMU <b>192</b></span>
+            </div>
+          </div>
+
+          <div className="gdc-panel">
+            <div className="gdc-panel-title">
+              <Wifi size={13} /> Log do Sistema
+            </div>
+            <div className="gdc-log-feed gdc-scroll">
+              {logs.map((l) => (
+                <div
+                  key={l.id}
+                  className={`gdc-log-line ${l.tone === "danger" ? "gdc-log-danger" : l.tone === "warn" ? "gdc-log-warn" : ""}`}
+                >
+                  <span className="gdc-log-ts">{l.ts}</span>
+                  <span>{l.text}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
